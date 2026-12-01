@@ -1,0 +1,87 @@
+import math
+import unittest
+from dfa_logit_mask import (
+    DfaEngine,
+    VocabIndex,
+    LogitMasker,
+    DfaLogitsProcessor,
+)
+
+
+class TestDfaLogitMask(unittest.TestCase):
+
+    def test_dfa_state_transitions(self):
+        dfa = DfaEngine(10, start_state=0)
+        dfa.set_transition(0, ord('{'), 1)
+        dfa.set_transition(1, ord('}'), 2)
+        dfa.set_accepting(2, True)
+
+        self.assertEqual(dfa.next_state(0, ord('{')), 1)
+        self.assertEqual(dfa.next_state(1, ord('}')), 2)
+        self.assertTrue(dfa.is_accepting(2))
+        self.assertFalse(dfa.is_accepting(1))
+
+    def test_logit_masking_against_vocab(self):
+        # 1. Build simple DFA accepting only "{}"
+        dfa = DfaEngine(5, start_state=0)
+        dfa.set_transition(0, ord('{'), 1)
+        dfa.set_transition(1, ord('}'), 2)
+        dfa.set_accepting(2, True)
+
+        # 2. Build mock token vocabulary
+        vocab = VocabIndex(5)
+        vocab.insert(0, b"{")
+        vocab.insert(1, b"}")
+        vocab.insert(2, b"hello")
+        vocab.insert(3, b"123")
+        vocab.insert(4, b"")
+
+        masker = LogitMasker(dfa, vocab)
+
+        # At start_state (0), only token 0 ("{") should be allowed
+        allowed_at_0 = masker.get_allowed_tokens(0)
+        self.assertEqual(allowed_at_0, [0])
+
+        logits = [1.0, 2.0, 5.0, -1.0, 0.0]
+        masked = masker.apply_mask(logits, 0)
+
+        self.assertEqual(masked[0], 1.0)
+        self.assertTrue(math.isinf(masked[1]) and masked[1] < 0)
+        self.assertTrue(math.isinf(masked[2]) and masked[2] < 0)
+        self.assertTrue(math.isinf(masked[3]) and masked[3] < 0)
+
+        # Advance with token 0 -> state 1
+        s1 = masker.advance(0, 0)
+        self.assertEqual(s1, 1)
+
+        # At state 1, only token 1 ("}") should be allowed
+        allowed_at_1 = masker.get_allowed_tokens(s1)
+        self.assertEqual(allowed_at_1, [1])
+
+        masked_1 = masker.apply_mask(logits, s1)
+        self.assertEqual(masked_1[1], 2.0)
+        self.assertTrue(math.isinf(masked_1[0]))
+
+    def test_logits_processor_pipeline(self):
+        dfa = DfaEngine(5, start_state=0)
+        dfa.set_transition(0, ord('A'), 1)
+        dfa.set_accepting(1, True)
+
+        vocab = VocabIndex(3)
+        vocab.insert(0, b"A")
+        vocab.insert(1, b"B")
+        vocab.insert(2, b"C")
+
+        masker = LogitMasker(dfa, vocab)
+        processor = DfaLogitsProcessor(masker, initial_state=0)
+
+        scores = [0.1, 0.9, 0.5]
+        filtered = processor(None, scores)
+
+        self.assertEqual(filtered[0], 0.1)
+        self.assertTrue(math.isinf(filtered[1]))
+        self.assertTrue(math.isinf(filtered[2]))
+
+
+if __name__ == "__main__":
+    unittest.main()
