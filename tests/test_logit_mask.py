@@ -5,6 +5,7 @@ from dfa_logit_mask import (
     VocabIndex,
     LogitMasker,
     DfaLogitsProcessor,
+    JsonSchemaDfaCompiler,
 )
 
 
@@ -81,6 +82,16 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertEqual(filtered[0], 0.1)
         self.assertTrue(math.isinf(filtered[1]))
         self.assertTrue(math.isinf(filtered[2]))
+
+    def test_compile_simple_kv_schema_without_state_collision(self):
+        dfa, final_state = JsonSchemaDfaCompiler.compile_simple_kv(
+            {"name": "string", "age": "integer", "active": "boolean"}
+        )
+        valid_json = b'{"name":"alice_1","age":42,"active":false}'
+        end_state = dfa.walk_bytes(0, valid_json)
+        self.assertEqual(end_state, final_state)
+        self.assertTrue(dfa.is_accepting(end_state))
+        self.assertIsNone(dfa.walk_bytes(0, b'{"name":"alice_1","age":abc}'))
 
 
 if __name__ == "__main__":
