@@ -47,17 +47,37 @@ impl BitmaskBuffer {
 pub struct MaskGenerator;
 
 impl MaskGenerator {
-    /// Computes the allowed token bitmask for a given DFA state.
+    /// Computes the allowed token bitmask for a given DFA state via prefix-trie DFS,
+    /// pruning dead subtrees at shared token prefixes.
     pub fn compute_mask(dfa: &DfaEngine, vocab: &VocabIndex, current_state: u32) -> BitmaskBuffer {
         let mut buffer = BitmaskBuffer::new(vocab.vocab_size);
-        if current_state == DEAD_STATE {
+        if current_state == DEAD_STATE || vocab.nodes.is_empty() {
             return buffer;
         }
 
-        for token_id in 0..vocab.vocab_size as u32 {
-            if let Some(bytes) = vocab.get_token_bytes(token_id) {
-                if !bytes.is_empty() && dfa.walk_bytes(current_state, bytes).is_some() {
-                    buffer.set_allowed(token_id);
+        let mut stack: Vec<(usize, u32)> = Vec::with_capacity(256);
+
+        // Start from depth 1 so empty tokens registered at root (nodes[0]) are excluded.
+        for (byte, &child_idx) in vocab.nodes[0].children.iter().enumerate() {
+            if child_idx != u32::MAX {
+                let next_dfa = dfa.next_state(current_state, byte as u8);
+                if next_dfa != DEAD_STATE {
+                    stack.push((child_idx as usize, next_dfa));
+                }
+            }
+        }
+
+        while let Some((node_idx, dfa_state)) = stack.pop() {
+            let node = &vocab.nodes[node_idx];
+            for &token_id in &node.token_ids {
+                buffer.set_allowed(token_id);
+            }
+            for (byte, &child_idx) in node.children.iter().enumerate() {
+                if child_idx != u32::MAX {
+                    let next_dfa = dfa.next_state(dfa_state, byte as u8);
+                    if next_dfa != DEAD_STATE {
+                        stack.push((child_idx as usize, next_dfa));
+                    }
                 }
             }
         }
@@ -119,5 +139,29 @@ mod tests {
         assert_eq!(logits[1], 1.2f32);
         assert_eq!(logits[2], -0.3f32);
         assert_eq!(logits[3], f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn test_trie_dfs_prunes_shared_prefixes_and_skips_empty_tokens() {
+        let mut dfa = DfaEngine::new(6, 0);
+        dfa.set_transition(0, b't', 1);
+        dfa.set_transition(1, b'r', 2);
+        dfa.set_transition(2, b'u', 3);
+        dfa.set_transition(3, b'e', 4);
+        dfa.set_accepting(4, true);
+
+        let mut vocab = VocabIndex::new(5);
+        vocab.insert(0, b"");
+        vocab.insert(1, b"tr");
+        vocab.insert(2, b"true");
+        vocab.insert(3, b"try");
+        vocab.insert(4, b"false");
+
+        let mask = MaskGenerator::compute_mask(&dfa, &vocab, 0);
+        assert!(!mask.is_allowed(0));
+        assert!(mask.is_allowed(1));
+        assert!(mask.is_allowed(2));
+        assert!(!mask.is_allowed(3));
+        assert!(!mask.is_allowed(4));
     }
 }
