@@ -93,6 +93,20 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertTrue(dfa.is_accepting(end_state))
         self.assertIsNone(dfa.walk_bytes(0, b'{"name":"alice_1","age":abc}'))
 
+    def test_masker_state_cache_lifecycle(self):
+        dfa, _ = JsonSchemaDfaCompiler.compile_simple_kv({"ok": "boolean"})
+        vocab = VocabIndex(2)
+        vocab.insert(0, b"{")
+        vocab.insert(1, b"bad")
+
+        masker = LogitMasker(dfa, vocab)
+        self.assertEqual(masker.cache_size(), 0)
+        self.assertEqual(masker.get_allowed_tokens(0), [0])
+        self.assertEqual(masker.cache_size(), 1)
+        self.assertEqual(masker.apply_mask([1.0, 2.0], 0)[0], 1.0)
+        masker.clear_cache()
+        self.assertEqual(masker.cache_size(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
