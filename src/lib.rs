@@ -2,6 +2,9 @@ pub mod bitmask;
 pub mod dfa;
 pub mod trie;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use bitmask::{BitmaskBuffer, MaskGenerator};
 use dfa::DfaEngine;
 use pyo3::prelude::*;
@@ -70,6 +73,22 @@ impl PyVocabIndex {
 pub struct PyLogitMasker {
     dfa: DfaEngine,
     vocab: VocabIndex,
+    mask_cache: Mutex<HashMap<u32, BitmaskBuffer>>,
+}
+
+impl PyLogitMasker {
+    fn get_or_compute_mask(&self, current_state: u32) -> BitmaskBuffer {
+        if let Ok(cache) = self.mask_cache.lock() {
+            if let Some(cached) = cache.get(&current_state) {
+                return cached.clone();
+            }
+        }
+        let computed = MaskGenerator::compute_mask(&self.dfa, &self.vocab, current_state);
+        if let Ok(mut cache) = self.mask_cache.lock() {
+            cache.insert(current_state, computed.clone());
+        }
+        computed
+    }
 }
 
 #[pymethods]
@@ -83,12 +102,13 @@ impl PyLogitMasker {
                 token_bytes: vocab.inner.token_bytes.clone(),
                 vocab_size: vocab.inner.vocab_size,
             },
+            mask_cache: Mutex::new(HashMap::new()),
         }
     }
 
     /// Returns list of valid next token IDs given current DFA state.
     pub fn get_allowed_tokens(&self, current_state: u32) -> Vec<u32> {
-        let mask = MaskGenerator::compute_mask(&self.dfa, &self.vocab, current_state);
+        let mask = self.get_or_compute_mask(current_state);
         let mut allowed = Vec::new();
         for tid in 0..self.vocab.vocab_size as u32 {
             if mask.is_allowed(tid) {
@@ -109,9 +129,19 @@ impl PyLogitMasker {
 
     /// In-place applies -infinity mask to invalid token logits.
     pub fn apply_mask(&self, mut logits: Vec<f32>, current_state: u32) -> Vec<f32> {
-        let mask = MaskGenerator::compute_mask(&self.dfa, &self.vocab, current_state);
+        let mask = self.get_or_compute_mask(current_state);
         MaskGenerator::apply_mask_to_logits(&mut logits, &mask);
         logits
+    }
+
+    pub fn clear_cache(&self) {
+        if let Ok(mut cache) = self.mask_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    pub fn cache_size(&self) -> usize {
+        self.mask_cache.lock().map(|c| c.len()).unwrap_or(0)
     }
 }
 

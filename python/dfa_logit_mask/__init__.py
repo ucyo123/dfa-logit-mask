@@ -61,13 +61,24 @@ except ImportError:
         def __init__(self, dfa: DfaEngine, vocab: VocabIndex):
             self.dfa = dfa
             self.vocab = vocab
+            self._mask_cache = {}
 
         def get_allowed_tokens(self, current_state: int) -> List[int]:
+            cached = self._mask_cache.get(current_state)
+            if cached is not None:
+                return list(cached)
             allowed = []
             for tid, token_bytes in enumerate(self.vocab.tokens):
                 if token_bytes and self.dfa.walk_bytes(current_state, token_bytes) is not None:
                     allowed.append(tid)
-            return allowed
+            self._mask_cache[current_state] = allowed
+            return list(allowed)
+
+        def clear_cache(self) -> None:
+            self._mask_cache.clear()
+
+        def cache_size(self) -> int:
+            return len(self._mask_cache)
 
         def advance(self, current_state: int, token_id: int) -> int:
             if token_id < self.vocab.vocab_size:
