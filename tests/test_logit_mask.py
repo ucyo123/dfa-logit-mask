@@ -107,6 +107,31 @@ class TestDfaLogitMask(unittest.TestCase):
         masker.clear_cache()
         self.assertEqual(masker.cache_size(), 0)
 
+    def test_compiler_supports_floats_null_enums_whitespace_and_escapes(self):
+        dfa, final_state = JsonSchemaDfaCompiler.compile_simple_kv(
+            {
+                "status": ["open", "ordered", "closed"],
+                "delta": "number",
+                "note": "string",
+                "meta": "null",
+            }
+        )
+        payload = (
+            b'{\n'
+            b'  "status": "ordered",\n'
+            b'  "delta": -12.75,\n'
+            b'  "note": "line1\\n\\"quoted\\"",\n'
+            b'  "meta": null\n'
+            b'}'
+        )
+        self.assertEqual(dfa.walk_bytes(0, payload), final_state)
+        self.assertIsNone(
+            dfa.walk_bytes(0, b'{"status":"unknown","delta":1,"note":"ok","meta":null}')
+        )
+        self.assertIsNone(
+            dfa.walk_bytes(0, b'{"status":"open","delta":12.,"note":"ok","meta":null}')
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

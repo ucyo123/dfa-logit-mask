@@ -5,8 +5,11 @@ Compiles typed JSON specifications into byte-level transition tables.
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Sequence, Tuple, Union
 from dfa_logit_mask import DfaEngine
+
+SchemaFieldSpec = Union[str, Sequence[str]]
+_JSON_WHITESPACE = (ord(" "), ord("\t"), ord("\n"), ord("\r"))
 
 
 class _DfaBuilder:
@@ -28,6 +31,10 @@ class _DfaBuilder:
     def add_range(self, from_s: int, to_s: int, start_b: int, end_b: int) -> None:
         self._edges.append((from_s, start_b, end_b, to_s))
 
+    def add_whitespace_loop(self, state: int) -> None:
+        for ws in _JSON_WHITESPACE:
+            self.add_byte(state, state, ws)
+
     def add_literal(self, from_s: int, to_s: int, text: str) -> None:
         bytes_data = text.encode("utf-8")
         if not bytes_data:
@@ -38,6 +45,25 @@ class _DfaBuilder:
             self.add_byte(curr, nxt, b)
             curr = nxt
         self.add_byte(curr, to_s, bytes_data[-1])
+
+    def add_literals_trie(self, from_s: int, to_s: int, texts: Iterable[str]) -> None:
+        """Compiles multiple literal alternatives via a shared prefix trie."""
+        encoded = sorted({t.encode("utf-8") for t in texts if t})
+        if not encoded:
+            raise ValueError("Literal alternative set cannot be empty")
+
+        trie_nodes: Dict[Tuple[int, int], int] = {}
+        for seq in encoded:
+            curr = from_s
+            for b in seq[:-1]:
+                key = (curr, b)
+                nxt = trie_nodes.get(key)
+                if nxt is None:
+                    nxt = self.new_state()
+                    self.add_byte(curr, nxt, b)
+                    trie_nodes[key] = nxt
+                curr = nxt
+            self.add_byte(curr, to_s, seq[-1])
 
     def set_accepting(self, state: int) -> None:
         self._accepting.append(state)
@@ -63,65 +89,123 @@ class JsonSchemaDfaCompiler:
     @classmethod
     def compile_simple_kv(
         cls,
-        schema: Dict[str, str],
+        schema: Dict[str, SchemaFieldSpec],
     ) -> Tuple[DfaEngine, int]:
         """
-        Compiles a flat JSON object schema:
-        e.g. {"name": "string", "age": "integer", "active": "boolean"}
+        Compiles a flat JSON object schema supporting string, integer, number,
+        boolean, null, and enum string lists.
         """
+        if not schema:
+            raise ValueError("Schema must contain at least one field")
+
         builder = _DfaBuilder()
-        curr_state = 0
 
-        # Expect '{'
         s_after_open = builder.new_state()
-        builder.add_byte(curr_state, s_after_open, ord("{"))
-        curr_state = s_after_open
+        builder.add_byte(0, s_after_open, ord("{"))
+        builder.add_whitespace_loop(s_after_open)
 
-        for f_idx, (field_name, field_type) in enumerate(schema.items()):
+        curr_entries: List[int] = [s_after_open]
+
+        for f_idx, (field_name, field_spec) in enumerate(schema.items()):
             if f_idx > 0:
                 s_comma = builder.new_state()
-                builder.add_byte(curr_state, s_comma, ord(","))
-                curr_state = s_comma
+                builder.add_whitespace_loop(s_comma)
+                for src in curr_entries:
+                    builder.add_byte(src, s_comma, ord(","))
+                curr_entries = [s_comma]
 
-            # Match field key: "field_name":
-            s_key = builder.new_state()
-            builder.add_literal(curr_state, s_key, f'"{field_name}":')
-            curr_state = s_key
+            # curr_entries always holds a single whitespace-looping state here
+            s_key_start = curr_entries[0]
 
-            if field_type == "string":
-                s_quote1 = builder.new_state()
-                builder.add_byte(curr_state, s_quote1, ord('"'))
+            s_before_colon = builder.new_state()
+            builder.add_whitespace_loop(s_before_colon)
+            builder.add_literal(s_key_start, s_before_colon, f'"{field_name}"')
 
-                s_str_body = builder.new_state()
-                for src in (s_quote1, s_str_body):
-                    builder.add_range(src, s_str_body, ord("a"), ord("z"))
-                    builder.add_range(src, s_str_body, ord("A"), ord("Z"))
-                    builder.add_range(src, s_str_body, ord("0"), ord("9"))
-                    builder.add_byte(src, s_str_body, ord(" "))
-                    builder.add_byte(src, s_str_body, ord("_"))
+            s_after_colon = builder.new_state()
+            builder.add_byte(s_before_colon, s_after_colon, ord(":"))
+            builder.add_whitespace_loop(s_after_colon)
 
-                s_quote2 = builder.new_state()
-                builder.add_byte(s_str_body, s_quote2, ord('"'))
-                builder.add_byte(s_quote1, s_quote2, ord('"'))  # empty string allowed
-                curr_state = s_quote2
+            curr_entries = cls._compile_value(builder, s_after_colon, field_spec)
 
-            elif field_type == "integer":
-                s_digits = builder.new_state()
-                builder.add_range(curr_state, s_digits, ord("0"), ord("9"))
-                builder.add_range(s_digits, s_digits, ord("0"), ord("9"))
-                curr_state = s_digits
-
-            elif field_type == "boolean":
-                s_bool_end = builder.new_state()
-                builder.add_literal(curr_state, s_bool_end, "true")
-                builder.add_literal(curr_state, s_bool_end, "false")
-                curr_state = s_bool_end
-
-            else:
-                raise ValueError(f"Unsupported field type: {field_type!r}")
+            # Allow optional trailing whitespace after any scalar exit state
+            s_post_val = builder.new_state()
+            builder.add_whitespace_loop(s_post_val)
+            for exit_s in list(curr_entries):
+                for ws in _JSON_WHITESPACE:
+                    builder.add_byte(exit_s, s_post_val, ws)
+            curr_entries = list(curr_entries) + [s_post_val]
 
         s_final = builder.new_state()
-        builder.add_byte(curr_state, s_final, ord("}"))
+        for src in curr_entries:
+            builder.add_byte(src, s_final, ord("}"))
         builder.set_accepting(s_final)
 
         return builder.build(start_state=0), s_final
+
+    @classmethod
+    def _compile_value(
+        cls,
+        builder: _DfaBuilder,
+        entry_s: int,
+        field_spec: SchemaFieldSpec,
+    ) -> List[int]:
+        if isinstance(field_spec, (list, tuple)):
+            s_enum_end = builder.new_state()
+            builder.add_literals_trie(entry_s, s_enum_end, [f'"{item}"' for item in field_spec])
+            return [s_enum_end]
+
+        if field_spec == "string":
+            s_quote1 = builder.new_state()
+            builder.add_byte(entry_s, s_quote1, ord('"'))
+
+            s_str_body = builder.new_state()
+            s_escape = builder.new_state()
+            for src in (s_quote1, s_str_body):
+                builder.add_range(src, s_str_body, 0x20, 0x21)
+                builder.add_range(src, s_str_body, 0x23, 0x5B)
+                builder.add_range(src, s_str_body, 0x5D, 0x7E)
+                builder.add_byte(src, s_escape, ord("\\"))
+
+            for esc_ch in ('"', "\\", "/", "b", "f", "n", "r", "t"):
+                builder.add_byte(s_escape, s_str_body, ord(esc_ch))
+
+            s_quote2 = builder.new_state()
+            builder.add_byte(s_quote1, s_quote2, ord('"'))
+            builder.add_byte(s_str_body, s_quote2, ord('"'))
+            return [s_quote2]
+
+        if field_spec == "integer":
+            s_sign = builder.new_state()
+            s_digits = builder.new_state()
+            builder.add_byte(entry_s, s_sign, ord("-"))
+            builder.add_range(entry_s, s_digits, ord("0"), ord("9"))
+            builder.add_range(s_sign, s_digits, ord("0"), ord("9"))
+            builder.add_range(s_digits, s_digits, ord("0"), ord("9"))
+            return [s_digits]
+
+        if field_spec == "number":
+            s_sign = builder.new_state()
+            s_int = builder.new_state()
+            s_dot = builder.new_state()
+            s_frac = builder.new_state()
+            builder.add_byte(entry_s, s_sign, ord("-"))
+            builder.add_range(entry_s, s_int, ord("0"), ord("9"))
+            builder.add_range(s_sign, s_int, ord("0"), ord("9"))
+            builder.add_range(s_int, s_int, ord("0"), ord("9"))
+            builder.add_byte(s_int, s_dot, ord("."))
+            builder.add_range(s_dot, s_frac, ord("0"), ord("9"))
+            builder.add_range(s_frac, s_frac, ord("0"), ord("9"))
+            return [s_int, s_frac]
+
+        if field_spec == "boolean":
+            s_bool_end = builder.new_state()
+            builder.add_literal(entry_s, s_bool_end, "true")
+            builder.add_literal(entry_s, s_bool_end, "false")
+            return [s_bool_end]
+
+        if field_spec == "null":
+            s_null_end = builder.new_state()
+            builder.add_literal(entry_s, s_null_end, "null")
+            return [s_null_end]
+
+        raise ValueError(f"Unsupported field specification: {field_spec!r}")
