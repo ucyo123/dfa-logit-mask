@@ -159,6 +159,21 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertEqual(step2[0][3], 9.0)  # seq 0 reached accepting state -> EOS allowed
         self.assertTrue(math.isinf(step2[1][3]))  # seq 1 not accepting -> EOS still blocked
 
+    def test_utf8_multibyte_and_split_bpe_tokens_inside_json_strings(self):
+        dfa, final_state = JsonSchemaDfaCompiler.compile_simple_kv({"city": "string"})
+        valid_utf8 = '{"city":"北京 / café 🚀"}'.encode("utf-8")
+        self.assertEqual(dfa.walk_bytes(0, valid_utf8), final_state)
+
+        # Split a 3-byte Chinese UTF-8 char across two BPE token slices
+        prefix_state = dfa.walk_bytes(0, b'{"city":"')
+        mid_state = dfa.walk_bytes(prefix_state, b"\xe5\x8c")
+        self.assertIsNotNone(mid_state)
+        end_state = dfa.walk_bytes(mid_state, b'\x97"}')
+        self.assertEqual(end_state, final_state)
+
+        # Reject invalid UTF-8 surrogate sequence U+D800 (ED A0 80)
+        self.assertIsNone(dfa.walk_bytes(0, b'{"city":"\xed\xa0\x80"}'))
+
 
 if __name__ == "__main__":
     unittest.main()
