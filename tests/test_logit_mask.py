@@ -132,6 +132,33 @@ class TestDfaLogitMask(unittest.TestCase):
             dfa.walk_bytes(0, b'{"status":"open","delta":12.,"note":"ok","meta":null}')
         )
 
+    def test_eos_gating_and_batched_state_tracking(self):
+        dfa = DfaEngine(4, start_state=0)
+        dfa.set_transition(0, ord("{"), 1)
+        dfa.set_transition(1, ord("}"), 2)
+        dfa.set_accepting(2, True)
+
+        vocab = VocabIndex(4)
+        vocab.insert(0, b"{")
+        vocab.insert(1, b"}")
+        vocab.insert(2, b"x")
+        # token 3 reserved as <eos> (non-byte special token)
+
+        masker = LogitMasker(dfa, vocab)
+        proc = DfaLogitsProcessor(masker, initial_state=0, eos_token_id=3)
+
+        # At state 0 (not accepting), EOS must be blocked
+        step0 = proc(None, [[1.0, 2.0, 3.0, 9.0], [1.0, 2.0, 3.0, 9.0]])
+        self.assertTrue(math.isinf(step0[0][3]))
+        self.assertTrue(math.isinf(step0[1][3]))
+
+        # Advance seq 0 to accepting state 2 ("{}"), seq 1 stays at state 1 ("{")
+        proc.step_batch([0, 0])
+        proc.step(1, batch_idx=0)
+        step2 = proc(None, [[1.0, 2.0, 3.0, 9.0], [1.0, 2.0, 3.0, 9.0]])
+        self.assertEqual(step2[0][3], 9.0)  # seq 0 reached accepting state -> EOS allowed
+        self.assertTrue(math.isinf(step2[1][3]))  # seq 1 not accepting -> EOS still blocked
+
 
 if __name__ == "__main__":
     unittest.main()
