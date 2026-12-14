@@ -166,6 +166,8 @@ class JsonSchemaDfaCompiler:
                 builder.add_range(src, s_str_body, 0x5D, 0x7E)
                 builder.add_byte(src, s_escape, ord("\\"))
 
+            cls._add_utf8_multibyte(builder, (s_quote1, s_str_body), s_str_body)
+
             for esc_ch in ('"', "\\", "/", "b", "f", "n", "r", "t"):
                 builder.add_byte(s_escape, s_str_body, ord(esc_ch))
 
@@ -209,3 +211,37 @@ class JsonSchemaDfaCompiler:
             return [s_null_end]
 
         raise ValueError(f"Unsupported field specification: {field_spec!r}")
+
+    @staticmethod
+    def _add_utf8_multibyte(
+        builder: _DfaBuilder,
+        sources: Sequence[int],
+        body_state: int,
+    ) -> None:
+        """Adds RFC-3629 multi-byte UTF-8 transitions supporting split BPE tokens."""
+        c1 = builder.new_state()
+        c2 = builder.new_state()
+        c3 = builder.new_state()
+        e0 = builder.new_state()
+        ed = builder.new_state()
+        f0 = builder.new_state()
+        f4 = builder.new_state()
+
+        # Continuation chain: c3 -> c2 -> c1 -> body_state
+        builder.add_range(c1, body_state, 0x80, 0xBF)
+        builder.add_range(c2, c1, 0x80, 0xBF)
+        builder.add_range(c3, c2, 0x80, 0xBF)
+        builder.add_range(e0, c1, 0xA0, 0xBF)
+        builder.add_range(ed, c1, 0x80, 0x9F)  # excludes UTF-16 surrogates
+        builder.add_range(f0, c2, 0x90, 0xBF)
+        builder.add_range(f4, c2, 0x80, 0x8F)
+
+        for src in sources:
+            builder.add_range(src, c1, 0xC2, 0xDF)
+            builder.add_byte(src, e0, 0xE0)
+            builder.add_range(src, c2, 0xE1, 0xEC)
+            builder.add_byte(src, ed, 0xED)
+            builder.add_range(src, c2, 0xEE, 0xEF)
+            builder.add_byte(src, f0, 0xF0)
+            builder.add_range(src, c3, 0xF1, 0xF3)
+            builder.add_byte(src, f4, 0xF4)
