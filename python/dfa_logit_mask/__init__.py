@@ -80,6 +80,9 @@ except ImportError:
         def cache_size(self) -> int:
             return len(self._mask_cache)
 
+        def is_accepting_state(self, state: int) -> bool:
+            return self.dfa.is_accepting(state)
+
         def advance(self, current_state: int, token_id: int) -> int:
             if token_id < self.vocab.vocab_size:
                 token_bytes = self.vocab.tokens[token_id]

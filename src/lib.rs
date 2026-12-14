@@ -143,6 +143,10 @@ impl PyLogitMasker {
     pub fn cache_size(&self) -> usize {
         self.mask_cache.lock().map(|c| c.len()).unwrap_or(0)
     }
+
+    pub fn is_accepting_state(&self, state: u32) -> bool {
+        self.dfa.is_accepting(state)
+    }
 }
 
 #[pymodule]
