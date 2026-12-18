@@ -10,5 +10,9 @@ license = "Apache-2.0"
 name = "_core"
 crate-type = ["cdylib"]
 
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module"] }
+pyo3 = "0.22"
