@@ -5,6 +5,7 @@ Compiles typed JSON specifications into byte-level transition tables.
 
 from __future__ import annotations
 
+import json
 from typing import Dict, Iterable, List, Sequence, Tuple, Union
 from dfa_logit_mask import DfaEngine
 
@@ -119,7 +120,7 @@ class JsonSchemaDfaCompiler:
 
             s_before_colon = builder.new_state()
             builder.add_whitespace_loop(s_before_colon)
-            builder.add_literal(s_key_start, s_before_colon, f'"{field_name}"')
+            builder.add_literal(s_key_start, s_before_colon, json.dumps(field_name, ensure_ascii=False))
 
             s_after_colon = builder.new_state()
             builder.add_byte(s_before_colon, s_after_colon, ord(":"))
@@ -171,6 +172,13 @@ class JsonSchemaDfaCompiler:
             for esc_ch in ('"', "\\", "/", "b", "f", "n", "r", "t"):
                 builder.add_byte(s_escape, s_str_body, ord(esc_ch))
 
+            # Support \uXXXX unicode escapes produced by json.dumps(..., ensure_ascii=True)
+            u_states = [builder.new_state() for _ in range(4)]
+            builder.add_byte(s_escape, u_states[0], ord("u"))
+            for idx in range(3):
+                cls._add_hex_digit(builder, u_states[idx], u_states[idx + 1])
+            cls._add_hex_digit(builder, u_states[3], s_str_body)
+
             s_quote2 = builder.new_state()
             builder.add_byte(s_quote1, s_quote2, ord('"'))
             builder.add_byte(s_str_body, s_quote2, ord('"'))
@@ -211,6 +219,12 @@ class JsonSchemaDfaCompiler:
             return [s_null_end]
 
         raise ValueError(f"Unsupported field specification: {field_spec!r}")
+
+    @staticmethod
+    def _add_hex_digit(builder: _DfaBuilder, from_s: int, to_s: int) -> None:
+        builder.add_range(from_s, to_s, ord("0"), ord("9"))
+        builder.add_range(from_s, to_s, ord("a"), ord("f"))
+        builder.add_range(from_s, to_s, ord("A"), ord("F"))
 
     @staticmethod
     def _add_utf8_multibyte(

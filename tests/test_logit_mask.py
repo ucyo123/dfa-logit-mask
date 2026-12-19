@@ -174,6 +174,12 @@ class TestDfaLogitMask(unittest.TestCase):
         # Reject invalid UTF-8 surrogate sequence U+D800 (ED A0 80)
         self.assertIsNone(dfa.walk_bytes(0, b'{"city":"\xed\xa0\x80"}'))
 
+    def test_unicode_hex_escapes_and_escaped_field_keys(self):
+        dfa, final_state = JsonSchemaDfaCompiler.compile_simple_kv({'k"1': "string"})
+        ascii_json = b'{"k\\"1":"\\u5317\\u4eac"}'
+        self.assertEqual(dfa.walk_bytes(0, ascii_json), final_state)
+        self.assertIsNone(dfa.walk_bytes(0, b'{"k\\"1":"\\u53Z7"}'))
+
 
 if __name__ == "__main__":
     unittest.main()
