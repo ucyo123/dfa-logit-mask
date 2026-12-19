@@ -14,8 +14,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Run Rust unit tests
+        run: cargo test --lib
       - name: Build extension and run pytest
         run: |
-          pip install maturin pytest pydantic
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip maturin pytest pydantic
           maturin develop --release
           pytest -v

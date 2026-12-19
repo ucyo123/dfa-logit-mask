@@ -64,8 +64,10 @@ impl PyVocabIndex {
         }
     }
 
-    pub fn insert(&mut self, token_id: u32, bytes: &[u8]) {
-        self.inner.insert(token_id, bytes);
+    pub fn insert(&mut self, token_id: i64, bytes: &[u8]) {
+        if let Ok(tid) = u32::try_from(token_id) {
+            self.inner.insert(tid, bytes);
+        }
     }
 }
 
