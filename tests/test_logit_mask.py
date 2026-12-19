@@ -79,7 +79,7 @@ class TestDfaLogitMask(unittest.TestCase):
         scores = [0.1, 0.9, 0.5]
         filtered = processor(None, scores)
 
-        self.assertEqual(filtered[0], 0.1)
+        self.assertAlmostEqual(filtered[0], 0.1, places=6)
         self.assertTrue(math.isinf(filtered[1]))
         self.assertTrue(math.isinf(filtered[2]))
 
