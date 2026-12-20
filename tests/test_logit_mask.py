@@ -7,6 +7,7 @@ from dfa_logit_mask import (
     DfaLogitsProcessor,
     JsonSchemaDfaCompiler,
 )
+from dfa_logit_mask.compiler import _DfaBuilder
 
 
 class TestDfaLogitMask(unittest.TestCase):
@@ -179,6 +180,23 @@ class TestDfaLogitMask(unittest.TestCase):
         ascii_json = b'{"k\\"1":"\\u5317\\u4eac"}'
         self.assertEqual(dfa.walk_bytes(0, ascii_json), final_state)
         self.assertIsNone(dfa.walk_bytes(0, b'{"k\\"1":"\\u53Z7"}'))
+
+    def test_prefix_overlapping_literals_trie_and_escaped_enum(self):
+        builder = _DfaBuilder()
+        terminals = builder.add_literals_trie(0, ["true", "true_flag", "tr"])
+        for t in terminals:
+            builder.set_accepting(t)
+        trie_dfa = builder.build(start_state=0)
+
+        for valid in (b"tr", b"true", b"true_flag"):
+            end_s = trie_dfa.walk_bytes(0, valid)
+            self.assertIsNotNone(end_s)
+            self.assertTrue(trie_dfa.is_accepting(end_s))
+        self.assertIsNone(trie_dfa.walk_bytes(0, b"truex"))
+
+        enum_dfa, final_s = JsonSchemaDfaCompiler.compile_simple_kv({"tag": ['a"b', "a"]})
+        self.assertEqual(enum_dfa.walk_bytes(0, b'{"tag":"a\\"b"}'), final_s)
+        self.assertEqual(enum_dfa.walk_bytes(0, b'{"tag":"a"}'), final_s)
 
 
 if __name__ == "__main__":

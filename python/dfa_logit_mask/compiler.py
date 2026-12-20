@@ -47,16 +47,17 @@ class _DfaBuilder:
             curr = nxt
         self.add_byte(curr, to_s, bytes_data[-1])
 
-    def add_literals_trie(self, from_s: int, to_s: int, texts: Iterable[str]) -> None:
-        """Compiles multiple literal alternatives via a shared prefix trie."""
+    def add_literals_trie(self, from_s: int, texts: Iterable[str]) -> List[int]:
+        """Compiles multiple literal alternatives via a shared prefix trie without edge collisions."""
         encoded = sorted({t.encode("utf-8") for t in texts if t})
         if not encoded:
             raise ValueError("Literal alternative set cannot be empty")
 
         trie_nodes: Dict[Tuple[int, int], int] = {}
+        terminals: List[int] = []
         for seq in encoded:
             curr = from_s
-            for b in seq[:-1]:
+            for b in seq:
                 key = (curr, b)
                 nxt = trie_nodes.get(key)
                 if nxt is None:
@@ -64,7 +65,9 @@ class _DfaBuilder:
                     self.add_byte(curr, nxt, b)
                     trie_nodes[key] = nxt
                 curr = nxt
-            self.add_byte(curr, to_s, seq[-1])
+            if curr not in terminals:
+                terminals.append(curr)
+        return terminals
 
     def set_accepting(self, state: int) -> None:
         self._accepting.append(state)
@@ -151,9 +154,10 @@ class JsonSchemaDfaCompiler:
         field_spec: SchemaFieldSpec,
     ) -> List[int]:
         if isinstance(field_spec, (list, tuple)):
-            s_enum_end = builder.new_state()
-            builder.add_literals_trie(entry_s, s_enum_end, [f'"{item}"' for item in field_spec])
-            return [s_enum_end]
+            return builder.add_literals_trie(
+                entry_s,
+                [json.dumps(item, ensure_ascii=False) for item in field_spec],
+            )
 
         if field_spec == "string":
             s_quote1 = builder.new_state()
