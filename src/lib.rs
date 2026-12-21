@@ -110,14 +110,12 @@ impl PyLogitMasker {
 
     /// Returns list of valid next token IDs given current DFA state.
     pub fn get_allowed_tokens(&self, current_state: u32) -> Vec<u32> {
-        let mask = self.get_or_compute_mask(current_state);
-        let mut allowed = Vec::new();
-        for tid in 0..self.vocab.vocab_size as u32 {
-            if mask.is_allowed(tid) {
-                allowed.push(tid);
-            }
-        }
-        allowed
+        self.get_or_compute_mask(current_state).allowed_token_ids()
+    }
+
+    /// Returns the packed 64-bit bitmask words for the given DFA state.
+    pub fn mask_words(&self, current_state: u32) -> Vec<u64> {
+        self.get_or_compute_mask(current_state).words
     }
 
     /// Advances DFA state by token ID. Returns new state, or u32::MAX if invalid.

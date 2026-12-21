@@ -42,6 +42,24 @@ impl BitmaskBuffer {
     pub fn clear(&mut self) {
         self.words.fill(0);
     }
+
+    /// Extracts all allowed token IDs using `trailing_zeros` bit-scanning in O(popcnt).
+    pub fn allowed_token_ids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (w_idx, &raw_word) in self.words.iter().enumerate() {
+            let mut word = raw_word;
+            let base = w_idx * 64;
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                let tid = base + bit;
+                if tid < self.vocab_size {
+                    out.push(tid as u32);
+                }
+                word &= word - 1;
+            }
+        }
+        out
+    }
 }
 
 pub struct MaskGenerator;
@@ -163,5 +181,6 @@ mod tests {
         assert!(mask.is_allowed(2));
         assert!(!mask.is_allowed(3));
         assert!(!mask.is_allowed(4));
+        assert_eq!(mask.allowed_token_ids(), vec![1, 2]);
     }
 }
