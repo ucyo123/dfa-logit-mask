@@ -198,6 +198,13 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertEqual(enum_dfa.walk_bytes(0, b'{"tag":"a\\"b"}'), final_s)
         self.assertEqual(enum_dfa.walk_bytes(0, b'{"tag":"a"}'), final_s)
 
+    def test_scientific_notation_numbers(self):
+        dfa, final_state = JsonSchemaDfaCompiler.compile_simple_kv({"lr": "number"})
+        for valid in (b'{"lr":1e-5}', b'{"lr":-6.022E+23}', b'{"lr":0.001}'):
+            self.assertEqual(dfa.walk_bytes(0, valid), final_state)
+        for invalid in (b'{"lr":1e}', b'{"lr":1e+}', b'{"lr":1.e5}'):
+            self.assertIsNone(dfa.walk_bytes(0, invalid))
+
 
 if __name__ == "__main__":
     unittest.main()

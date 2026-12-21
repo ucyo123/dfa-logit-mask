@@ -202,14 +202,28 @@ class JsonSchemaDfaCompiler:
             s_int = builder.new_state()
             s_dot = builder.new_state()
             s_frac = builder.new_state()
+            s_exp_mark = builder.new_state()
+            s_exp_sign = builder.new_state()
+            s_exp_digits = builder.new_state()
+
             builder.add_byte(entry_s, s_sign, ord("-"))
             builder.add_range(entry_s, s_int, ord("0"), ord("9"))
             builder.add_range(s_sign, s_int, ord("0"), ord("9"))
             builder.add_range(s_int, s_int, ord("0"), ord("9"))
+
             builder.add_byte(s_int, s_dot, ord("."))
             builder.add_range(s_dot, s_frac, ord("0"), ord("9"))
             builder.add_range(s_frac, s_frac, ord("0"), ord("9"))
-            return [s_int, s_frac]
+
+            for exp_src in (s_int, s_frac):
+                builder.add_byte(exp_src, s_exp_mark, ord("e"))
+                builder.add_byte(exp_src, s_exp_mark, ord("E"))
+            builder.add_byte(s_exp_mark, s_exp_sign, ord("+"))
+            builder.add_byte(s_exp_mark, s_exp_sign, ord("-"))
+            builder.add_range(s_exp_mark, s_exp_digits, ord("0"), ord("9"))
+            builder.add_range(s_exp_sign, s_exp_digits, ord("0"), ord("9"))
+            builder.add_range(s_exp_digits, s_exp_digits, ord("0"), ord("9"))
+            return [s_int, s_frac, s_exp_digits]
 
         if field_spec == "boolean":
             s_bool_end = builder.new_state()
