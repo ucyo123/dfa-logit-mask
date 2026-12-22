@@ -99,11 +99,7 @@ impl PyLogitMasker {
     pub fn new(dfa: &PyDfaEngine, vocab: &PyVocabIndex) -> Self {
         Self {
             dfa: dfa.inner.clone(),
-            vocab: VocabIndex {
-                nodes: vocab.inner.nodes.clone(),
-                token_bytes: vocab.inner.token_bytes.clone(),
-                vocab_size: vocab.inner.vocab_size,
-            },
+            vocab: vocab.inner.clone(),
             mask_cache: Mutex::new(HashMap::new()),
         }
     }

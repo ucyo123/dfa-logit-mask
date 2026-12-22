@@ -54,7 +54,7 @@ except ImportError:
             self.tokens = [b""] * vocab_size
 
         def insert(self, token_id: int, bytes_data: bytes):
-            if token_id < self.vocab_size:
+            if 0 <= token_id < self.vocab_size:
                 self.tokens[token_id] = bytes_data
 
     class LogitMasker:  # type: ignore
@@ -79,6 +79,13 @@ except ImportError:
 
         def cache_size(self) -> int:
             return len(self._mask_cache)
+
+        def mask_words(self, current_state: int) -> List[int]:
+            num_words = (self.vocab.vocab_size + 63) // 64
+            words = [0] * num_words
+            for tid in self.get_allowed_tokens(current_state):
+                words[tid // 64] |= 1 << (tid % 64)
+            return words
 
         def is_accepting_state(self, state: int) -> bool:
             return self.dfa.is_accepting(state)

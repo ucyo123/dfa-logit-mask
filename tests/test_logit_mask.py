@@ -205,6 +205,18 @@ class TestDfaLogitMask(unittest.TestCase):
         for invalid in (b'{"lr":1e}', b'{"lr":1e+}', b'{"lr":1.e5}'):
             self.assertIsNone(dfa.walk_bytes(0, invalid))
 
+    def test_vocab_overwrite_and_negative_id_guard(self):
+        dfa, _ = JsonSchemaDfaCompiler.compile_simple_kv({"ok": "boolean"})
+        vocab = VocabIndex(3)
+        vocab.insert(0, b"{")
+        vocab.insert(1, b"bad")
+        vocab.insert(-1, b"{")  # must be ignored instead of indexing tokens[-1]
+        vocab.insert(1, b"")    # overwrite slot 1 with empty token
+
+        masker = LogitMasker(dfa, vocab)
+        self.assertEqual(masker.get_allowed_tokens(0), [0])
+        self.assertEqual(masker.mask_words(0), [1])
+
 
 if __name__ == "__main__":
     unittest.main()

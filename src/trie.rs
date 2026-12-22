@@ -15,9 +15,11 @@ impl VocabTrieNode {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct VocabIndex {
     pub nodes: Vec<VocabTrieNode>,
     pub token_bytes: Vec<Vec<u8>>,
+    pub token_node: Vec<u32>,
     pub vocab_size: usize,
 }
 
@@ -26,6 +28,7 @@ impl VocabIndex {
         let mut index = Self {
             nodes: Vec::with_capacity(1024),
             token_bytes: vec![Vec::new(); vocab_size],
+            token_node: vec![u32::MAX; vocab_size],
             vocab_size,
         };
         index.nodes.push(VocabTrieNode::new()); // root node at index 0
@@ -33,10 +36,17 @@ impl VocabIndex {
     }
 
     pub fn insert(&mut self, token_id: u32, bytes: &[u8]) {
-        if (token_id as usize) >= self.vocab_size {
+        let tid_idx = token_id as usize;
+        if tid_idx >= self.vocab_size {
             return;
         }
-        self.token_bytes[token_id as usize] = bytes.to_vec();
+        let prev_node = self.token_node[tid_idx];
+        if prev_node != u32::MAX {
+            self.nodes[prev_node as usize]
+                .token_ids
+                .retain(|&id| id != token_id);
+        }
+        self.token_bytes[tid_idx] = bytes.to_vec();
 
         let mut curr_node = 0;
         for &b in bytes {
@@ -51,6 +61,7 @@ impl VocabIndex {
             }
         }
         self.nodes[curr_node].token_ids.push(token_id);
+        self.token_node[tid_idx] = curr_node as u32;
     }
 
     pub fn get_token_bytes(&self, token_id: u32) -> Option<&[u8]> {
@@ -73,5 +84,9 @@ mod tests {
         assert_eq!(idx.get_token_bytes(1), Some(b"false".as_slice()));
         assert_eq!(idx.get_token_bytes(2), Some(b"null".as_slice()));
         assert_eq!(idx.get_token_bytes(3), Some(b"".as_slice()));
+
+        // Re-inserting an existing slot must replace its previous trie binding
+        idx.insert(0, b"false");
+        assert_eq!(idx.get_token_bytes(0), Some(b"false".as_slice()));
     }
 }
