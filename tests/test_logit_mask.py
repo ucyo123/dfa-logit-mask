@@ -217,6 +217,32 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertEqual(masker.get_allowed_tokens(0), [0])
         self.assertEqual(masker.mask_words(0), [1])
 
+    def test_dead_state_eos_fallback_and_input_ids_auto_sync(self):
+        dfa = DfaEngine(3, start_state=0)
+        dfa.set_transition(0, ord("{"), 1)
+        dfa.set_transition(1, ord("}"), 2)
+        dfa.set_accepting(2, True)
+
+        vocab = VocabIndex(4)
+        vocab.insert(0, b"{")
+        vocab.insert(1, b"}")
+        vocab.insert(2, b"bad")
+        # token 3 is <eos>
+
+        masker = LogitMasker(dfa, vocab)
+        proc = DfaLogitsProcessor(masker, initial_state=0, eos_token_id=3, prompt_length=2)
+
+        # Prompt has 2 tokens [99, 98]; generated token 0 ("{") advances state 0 -> 1
+        step1 = proc([[99, 98, 0]], [[1.0, 2.0, 3.0, 4.0]])
+        self.assertEqual(proc.current_state, 1)
+        self.assertEqual(step1[0][1], 2.0)  # "}" allowed at state 1
+        self.assertTrue(math.isinf(step1[0][3]))  # EOS still blocked at state 1
+
+        # Invalid token 2 ("bad") pushes into DEAD_STATE -> EOS must remain unmasked to prevent NaN
+        step2 = proc([[99, 98, 0, 2]], [[1.0, 2.0, 3.0, 4.0]])
+        self.assertEqual(proc.current_state, 0xFFFFFFFF)
+        self.assertEqual(step2[0][3], 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()
