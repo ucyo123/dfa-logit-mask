@@ -243,6 +243,30 @@ class TestDfaLogitMask(unittest.TestCase):
         self.assertEqual(proc.current_state, 0xFFFFFFFF)
         self.assertEqual(step2[0][3], 4.0)
 
+    def test_compile_pydantic_and_json_schema(self):
+        from enum import Enum
+        from typing import Optional
+        from pydantic import BaseModel
+
+        class OrderSide(str, Enum):
+            BUY = "buy"
+            SELL = "sell"
+
+        class TradeIntent(BaseModel):
+            side: OrderSide
+            qty: int
+            limit_price: Optional[float]
+            reduce_only: bool
+
+        dfa, final_state = JsonSchemaDfaCompiler.compile_pydantic(TradeIntent)
+        valid_null = b'{"side":"buy","qty":10,"limit_price":null,"reduce_only":false}'
+        valid_float = b'{"side":"sell","qty":5,"limit_price":102.5,"reduce_only":true}'
+        self.assertEqual(dfa.walk_bytes(0, valid_null), final_state)
+        self.assertEqual(dfa.walk_bytes(0, valid_float), final_state)
+        self.assertIsNone(
+            dfa.walk_bytes(0, b'{"side":"hold","qty":10,"limit_price":null,"reduce_only":false}')
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

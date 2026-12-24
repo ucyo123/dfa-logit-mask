@@ -6,10 +6,10 @@ Compiles typed JSON specifications into byte-level transition tables.
 from __future__ import annotations
 
 import json
-from typing import Dict, Iterable, List, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Sequence, Tuple, Union
 from dfa_logit_mask import DfaEngine
 
-SchemaFieldSpec = Union[str, Sequence[str]]
+SchemaFieldSpec = Union[str, Sequence[str], Dict[str, Any]]
 _JSON_WHITESPACE = (ord(" "), ord("\t"), ord("\n"), ord("\r"))
 
 
@@ -147,12 +147,70 @@ class JsonSchemaDfaCompiler:
         return builder.build(start_state=0), s_final
 
     @classmethod
+    def compile_json_schema(cls, json_schema: Dict[str, Any]) -> Tuple[DfaEngine, int]:
+        """Compiles a standard JSON Schema dict (e.g. Pydantic model_json_schema)."""
+        properties = json_schema.get("properties")
+        if not isinstance(properties, dict) or not properties:
+            raise ValueError("JSON Schema must define a non-empty 'properties' object")
+        defs = json_schema.get("$defs", {})
+        kv_spec: Dict[str, SchemaFieldSpec] = {
+            name: cls._extract_field_spec(prop, defs)
+            for name, prop in properties.items()
+        }
+        return cls.compile_simple_kv(kv_spec)
+
+    @classmethod
+    def compile_pydantic(cls, model_cls: Any) -> Tuple[DfaEngine, int]:
+        """Compiles a Pydantic BaseModel class into a deterministic byte-level DFA."""
+        if hasattr(model_cls, "model_json_schema"):
+            schema = model_cls.model_json_schema()
+        elif hasattr(model_cls, "schema"):
+            schema = model_cls.schema()
+        else:
+            raise TypeError(f"Expected a Pydantic model class, got {model_cls!r}")
+        return cls.compile_json_schema(schema)
+
+    @classmethod
+    def _extract_field_spec(
+        cls,
+        prop: Dict[str, Any],
+        defs: Dict[str, Any],
+    ) -> SchemaFieldSpec:
+        if "$ref" in prop:
+            ref = prop["$ref"]
+            prefix = "#/$defs/"
+            if not ref.startswith(prefix):
+                raise ValueError(f"Unsupported JSON Schema $ref: {ref!r}")
+            target = defs.get(ref[len(prefix) :])
+            if not isinstance(target, dict):
+                raise ValueError(f"Unresolved JSON Schema $ref: {ref!r}")
+            return cls._extract_field_spec(target, defs)
+
+        if "anyOf" in prop:
+            return {
+                "anyOf": [cls._extract_field_spec(sub, defs) for sub in prop["anyOf"]]
+            }
+
+        if "enum" in prop:
+            return [str(v) for v in prop["enum"]]
+
+        prop_type = prop.get("type")
+        if prop_type in ("string", "integer", "number", "boolean", "null"):
+            return prop_type
+        raise ValueError(f"Unsupported JSON Schema property: {prop!r}")
+
+    @classmethod
     def _compile_value(
         cls,
         builder: _DfaBuilder,
         entry_s: int,
         field_spec: SchemaFieldSpec,
     ) -> List[int]:
+        if isinstance(field_spec, dict) and "anyOf" in field_spec:
+            exits: List[int] = []
+            for branch in field_spec["anyOf"]:
+                exits.extend(cls._compile_value(builder, entry_s, branch))
+            return exits
         if isinstance(field_spec, (list, tuple)):
             return builder.add_literals_trie(
                 entry_s,
