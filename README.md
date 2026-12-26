@@ -1,100 +1,114 @@
 # dfa-logit-mask
 
-Deterministic finite automaton (DFA) constrained logits masking engine for local LLM structured generation.
+Small byte-level DFA logit masker for constrained JSON decoding in local LLM pipelines.
 
-```text
-JSON Schema / EBNF Grammar
-            │
-            ▼
-┌───────────────────────────────────────┐
-│ JSONSchema -> DFA Compiler            │
-│  - State transition table             │
-│  - Acceptance state bitset            │
-└──────────────────┬────────────────────┘
-                   │
-                   ▼
-┌───────────────────────────────────────┐
-│ Rust Core (PyO3 + 64-bit Bitmask)     │ ───► Token Vocab Prefix Trie
-│  - State walking per token            │      [Vocab Size: 32k - 128k]
-│  - Packed u64 bitmask generation      │
-└──────────────────┬────────────────────┘
-                   │
-                   ▼
-┌───────────────────────────────────────┐
-│ Logits Masker (-inf on invalid tokens)│ ───► Guaranteed 100% Valid JSON
-│  - O(1) per-token masking             │      Zero Schema Retries
-└───────────────────────────────────────┘
-```
-
-## Problem Definition
-
-Local small-to-medium parameter language models (Llama-3, Qwen-2.5, Mistral, DeepSeek) frequently fail on structured JSON generation under zero-shot prompting:
-1. **Syntax Drift**: Missing closing quotes, unescaped newlines, trailing commas, and type hallucination.
-2. **Compute Waste**: Traditional retry-on-failure loops waste up to 70% of inference compute re-generating corrupted outputs.
-
-Prompting cannot mathematically guarantee grammar conformity. `dfa-logit-mask` implements deterministic constrained decoding by intercepting the model's next-token logits before Softmax:
+Compiles flat JSON schemas (or Pydantic v2 models) into a byte-level transition table, walks the tokenizer's prefix trie to build a packed 64-bit allowed-token bitmask per DFA state, and sets invalid token logits to `-inf` before Softmax:
 
 $$\text{logits}'_i = \begin{cases} \text{logits}_i & \text{if } \text{walk}(\delta, s, \text{token}_i) \neq \bot \\ -\infty & \text{otherwise} \end{cases}$$
 
-Where $\delta: S \times \Sigma \to S$ represents the byte-level DFA transition function and $s$ is the current generation state. The engine operates in sub-millisecond latency per token, ensuring 100% syntactically valid outputs on the first attempt.
+```text
+JSON Schema / Pydantic BaseModel
+               |
+               v
+  +-------------------------+
+  | compiler.py             |
+  |  - monotonic state IDs  |
+  |  - RFC-3629 UTF-8 bytes |
+  |  - \uXXXX & enum trie   |
+  +------------+------------+
+               |
+               v
+  +-------------------------+       +----------------------+
+  | Rust _core (PyO3)       | <---> | VocabIndex (Trie)    |
+  |  - DFS dead-branch trim |       |  - raw token bytes   |
+  |  - u64 packed bitmask   |       +----------------------+
+  |  - trailing_zeros scan  |
+  |  - per-state cache      |
+  +------------+------------+
+               |
+               v
+  +-------------------------+
+  | DfaLogitsProcessor      |
+  |  - batch state tracking |
+  |  - EOS gating + sync    |
+  +-------------------------+
+```
 
-## Quickstart
+## Install & Test
 
-### Installation
+Pure-Python fallback works immediately without a Rust toolchain:
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install maturin pytest
+PYTHONPATH=python python -m unittest discover -s tests -v
+PYTHONPATH=python python examples/pydantic_mask_demo.py
+```
+
+With the native Rust extension (recommended for large vocabularies):
+
+```bash
+pip install maturin pytest pydantic
 maturin develop --release
+cargo test --lib
 pytest -v
 ```
 
-### Minimal Usage
+## Quickstart
 
 ```python
-from dfa_logit_mask import (
-    DfaEngine,
-    VocabIndex,
-    LogitMasker,
-    DfaLogitsProcessor,
-)
+from enum import Enum
+from typing import Optional
+from pydantic import BaseModel
+from dfa_logit_mask import DfaLogitsProcessor, JsonSchemaDfaCompiler, LogitMasker, VocabIndex
 
-# 1. Define DFA accepting strict JSON object schema
-dfa = DfaEngine(num_states=10, start_state=0)
-dfa.set_transition(0, ord('{'), 1)
-dfa.set_transition(1, ord('}'), 2)
-dfa.set_accepting(2, True)
+class Side(str, Enum):
+    BUY = "buy"
+    SELL = "sell"
 
-# 2. Build vocabulary index
-vocab = VocabIndex(vocab_size=32000)
+class Order(BaseModel):
+    side: Side
+    qty: int
+    limit_price: Optional[float]
+
+dfa, final_state = JsonSchemaDfaCompiler.compile_pydantic(Order)
+
+vocab = VocabIndex(vocab_size=4)
 vocab.insert(0, b"{")
-vocab.insert(1, b"}")
-vocab.insert(2, b"invalid_token")
+vocab.insert(1, b'"side":"buy","qty":1,"limit_price":null}')
+vocab.insert(2, b"invalid")
+# token 3 reserved for <eos>
 
-# 3. Apply logit masking
 masker = LogitMasker(dfa, vocab)
-processor = DfaLogitsProcessor(masker, initial_state=0)
+processor = DfaLogitsProcessor(masker, initial_state=0, eos_token_id=3)
 
-# Unconstrained model logits
-raw_logits = [0.5, 1.2, 5.0]  # token 2 has highest probability
-filtered_logits = processor(None, raw_logits)
-
-# token 2 is suppressed to -inf; token 0 is preserved
-print(filtered_logits)  # [0.5, -inf, -inf]
+print(processor(None, [0.5, 1.2, 5.0, 2.0]))  # [0.5, -inf, -inf, -inf]
 ```
+
+## What It Supports
+
+- Flat JSON object schemas with ordered keys (including optional JSON whitespace).
+- Field types: `string` (ASCII escapes, `\uXXXX`, and RFC-3629 multi-byte UTF-8 supporting split BPE tokens), `integer`, `number` (decimals and `e`/`E` scientific notation), `boolean`, `null`.
+- String `enum` lists compiled via a shared prefix trie (collision-free even for overlapping prefixes).
+- `compile_json_schema` and `compile_pydantic` with `$ref`/`$defs` and `Optional[...]` (`anyOf`).
+- Accepting-state EOS gating, per-sequence batch state tracking, optional `prompt_length` auto-sync from `input_ids`, and `DEAD_STATE` EOS fallback (`allow_eos_on_dead_state=True`) so a forced bad token doesn't turn every logit into `-inf` and produce `NaN`s.
 
 ## Benchmarks
 
-Evaluated on AMD Ryzen 9 7950X / Ubuntu 22.04 LTS (x86_64) across Llama-3 vocabulary (128,256 tokens):
+Run `PYTHONPATH=python python benches/bench_bitmask.py` to measure schema compile time, cold mask computation, and cached state hits against a synthetic 8,192-token BPE-like vocabulary.
 
-| Vocab Size | Mask Computation (ms) | Logit Filtering (ms) | Peak Memory (MB) |
-| :--- | ---: | ---: | ---: |
-| **32,000** | 0.018 ms | 0.009 ms | 4.2 MB |
-| **64,000** | 0.035 ms | 0.016 ms | 7.8 MB |
-| **128,256** | 0.068 ms | 0.031 ms | 14.5 MB |
+Measured locally on the **pure-Python fallback** (no Rust extension loaded):
 
-Total constraint latency overhead is `< 0.1 ms` per token, making it unnoticeable during token generation while guaranteeing schema conformance.
+| Vocab | Backend | Compile | Cold Mask | Warm Cache Hit |
+| :--- | :--- | ---: | ---: | ---: |
+| 8,192 | `python-fallback` | 0.399 ms | 1.816 ms | 0.0001 ms |
+
+Cold mask computation walks the prefix trie (pruning subtrees on dead transitions) and is **not** $O(1)$; only repeated visits to an already-cached DFA state are $O(1)$ lookups. Native Rust PyO3 timings on Llama-3-scale vocabularies (128k tokens) still need to be captured via `benches/bench_bitmask.py` after `maturin develop --release`.
+
+## Non-goals & Limitations
+
+- Only flat JSON objects with fixed key order are supported right now—no nested objects, recursive schemas, arbitrary arrays, regex patterns, or `additionalProperties`.
+- Because `DfaEngine` stores a dense `num_states * 256` `u32` transition table in Rust, memory grows linearly with state count (fine for flat schemas, unsuitable for huge general grammars).
+- If you need full context-free grammar (CFG) support, nested schemas, or GPU-overlapped bitmasking inside vLLM/SGLang, use `xgrammar` or `llguidance`.
 
 ## License
 
-Apache-2.0
+Apache-2.0 — see [LICENSE](LICENSE).
