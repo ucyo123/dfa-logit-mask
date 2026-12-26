@@ -7,6 +7,7 @@ name = "dfa-logit-mask"
 version = "0.1.0"
 description = "Deterministic grammar-constrained logit mask engine for local LLM structured decoding"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [
     { name = "ucyo123" }
@@ -23,6 +24,10 @@ keywords = [
 dependencies = [
     "pydantic>=2.0.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/ucyo123/dfa-logit-mask"
+Issues = "https://github.com/ucyo123/dfa-logit-mask/issues"
 
 [project.optional-dependencies]
 dev = [

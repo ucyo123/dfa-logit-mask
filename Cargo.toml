@@ -5,6 +5,7 @@ edition = "2021"
 description = "Deterministic grammar-constrained logit mask engine for local LLM structured decoding"
 authors = ["ucyo123"]
 license = "Apache-2.0"
+repository = "https://github.com/ucyo123/dfa-logit-mask"
 
 [lib]
 name = "_core"
