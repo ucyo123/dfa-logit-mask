@@ -12,6 +12,27 @@ from dfa_logit_mask import DfaEngine
 SchemaFieldSpec = Union[str, Sequence[str], Dict[str, Any]]
 _JSON_WHITESPACE = (ord(" "), ord("\t"), ord("\n"), ord("\r"))
 _MAX_BOUNDED_ARRAY_ITEMS = 16
+_UNSUPPORTED_CONSTRAINT_KEYWORDS = (
+    "pattern",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "uniqueItems",
+    "contains",
+    "prefixItems",
+    "oneOf",
+    "allOf",
+    "not",
+    "patternProperties",
+    "if",
+    "then",
+    "else",
+    "format",
+)
 
 
 class _DfaBuilder:
@@ -148,20 +169,44 @@ class JsonSchemaDfaCompiler:
         return builder.build(start_state=0), s_final
 
     @classmethod
-    def compile_json_schema(cls, json_schema: Dict[str, Any]) -> Tuple[DfaEngine, int]:
+    def _check_strict_keywords(cls, node: Dict[str, Any]) -> None:
+        present = [kw for kw in _UNSUPPORTED_CONSTRAINT_KEYWORDS if kw in node]
+        if present:
+            raise ValueError(
+                f"Unsupported JSON Schema constraint keyword(s) in strict mode: {', '.join(present)}"
+            )
+        if "additionalProperties" in node and node["additionalProperties"] is not False:
+            raise ValueError(
+                "Unsupported 'additionalProperties' value in strict mode; only false or omitted is supported"
+            )
+
+    @classmethod
+    def compile_json_schema(
+        cls,
+        json_schema: Dict[str, Any],
+        *,
+        strict: bool = True,
+    ) -> Tuple[DfaEngine, int]:
         """Compiles a standard JSON Schema dict (e.g. Pydantic model_json_schema)."""
+        if strict:
+            cls._check_strict_keywords(json_schema)
         properties = json_schema.get("properties")
         if not isinstance(properties, dict) or not properties:
             raise ValueError("JSON Schema must define a non-empty 'properties' object")
         defs = json_schema.get("$defs", {})
         kv_spec: Dict[str, SchemaFieldSpec] = {
-            name: cls._extract_field_spec(prop, defs)
+            name: cls._extract_field_spec(prop, defs, strict=strict)
             for name, prop in properties.items()
         }
         return cls.compile_simple_kv(kv_spec)
 
     @classmethod
-    def compile_pydantic(cls, model_cls: Any) -> Tuple[DfaEngine, int]:
+    def compile_pydantic(
+        cls,
+        model_cls: Any,
+        *,
+        strict: bool = True,
+    ) -> Tuple[DfaEngine, int]:
         """Compiles a Pydantic BaseModel class into a deterministic byte-level DFA."""
         if hasattr(model_cls, "model_json_schema"):
             schema = model_cls.model_json_schema()
@@ -169,14 +214,19 @@ class JsonSchemaDfaCompiler:
             schema = model_cls.schema()
         else:
             raise TypeError(f"Expected a Pydantic model class, got {model_cls!r}")
-        return cls.compile_json_schema(schema)
+        return cls.compile_json_schema(schema, strict=strict)
 
     @classmethod
     def _extract_field_spec(
         cls,
         prop: Dict[str, Any],
         defs: Dict[str, Any],
+        *,
+        strict: bool = True,
     ) -> SchemaFieldSpec:
+        if strict:
+            cls._check_strict_keywords(prop)
+
         if "$ref" in prop:
             ref = prop["$ref"]
             prefix = "#/$defs/"
@@ -185,11 +235,14 @@ class JsonSchemaDfaCompiler:
             target = defs.get(ref[len(prefix) :])
             if not isinstance(target, dict):
                 raise ValueError(f"Unresolved JSON Schema $ref: {ref!r}")
-            return cls._extract_field_spec(target, defs)
+            return cls._extract_field_spec(target, defs, strict=strict)
 
         if "anyOf" in prop:
             return {
-                "anyOf": [cls._extract_field_spec(sub, defs) for sub in prop["anyOf"]]
+                "anyOf": [
+                    cls._extract_field_spec(sub, defs, strict=strict)
+                    for sub in prop["anyOf"]
+                ]
             }
 
         if "enum" in prop:
@@ -215,7 +268,7 @@ class JsonSchemaDfaCompiler:
                     f"maxItems ({max_items}) exceeds DFA cap ({_MAX_BOUNDED_ARRAY_ITEMS})"
                 )
             return {
-                "array": cls._extract_field_spec(items, defs),
+                "array": cls._extract_field_spec(items, defs, strict=strict),
                 "minItems": min_items,
                 "maxItems": max_items,
             }
