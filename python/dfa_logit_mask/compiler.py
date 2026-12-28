@@ -11,6 +11,7 @@ from dfa_logit_mask import DfaEngine
 
 SchemaFieldSpec = Union[str, Sequence[str], Dict[str, Any]]
 _JSON_WHITESPACE = (ord(" "), ord("\t"), ord("\n"), ord("\r"))
+_MAX_BOUNDED_ARRAY_ITEMS = 16
 
 
 class _DfaBuilder:
@@ -197,6 +198,27 @@ class JsonSchemaDfaCompiler:
         prop_type = prop.get("type")
         if prop_type in ("string", "integer", "number", "boolean", "null"):
             return prop_type
+        if prop_type == "array":
+            items = prop.get("items")
+            if not isinstance(items, dict):
+                raise ValueError(f"Array property requires a typed 'items' schema: {prop!r}")
+            min_items = prop.get("minItems", 0)
+            max_items = prop.get("maxItems")
+            if isinstance(min_items, bool) or not isinstance(min_items, int) or min_items < 0:
+                raise ValueError(f"minItems must be a non-negative integer, got {min_items!r}")
+            if max_items is None or isinstance(max_items, bool) or not isinstance(max_items, int):
+                raise ValueError("Bounded arrays require an explicit integer 'maxItems'")
+            if max_items < min_items:
+                raise ValueError(f"maxItems ({max_items}) must be >= minItems ({min_items})")
+            if max_items > _MAX_BOUNDED_ARRAY_ITEMS:
+                raise ValueError(
+                    f"maxItems ({max_items}) exceeds DFA cap ({_MAX_BOUNDED_ARRAY_ITEMS})"
+                )
+            return {
+                "array": cls._extract_field_spec(items, defs),
+                "minItems": min_items,
+                "maxItems": max_items,
+            }
         raise ValueError(f"Unsupported JSON Schema property: {prop!r}")
 
     @classmethod
@@ -211,6 +233,50 @@ class JsonSchemaDfaCompiler:
             for branch in field_spec["anyOf"]:
                 exits.extend(cls._compile_value(builder, entry_s, branch))
             return exits
+        if isinstance(field_spec, dict) and "array" in field_spec:
+            item_spec = field_spec["array"]
+            min_items = int(field_spec.get("minItems", 0))
+            max_items = int(field_spec["maxItems"])
+            if min_items < 0 or max_items < min_items or max_items > _MAX_BOUNDED_ARRAY_ITEMS:
+                raise ValueError(
+                    f"Invalid bounded array cardinality: minItems={min_items}, maxItems={max_items}"
+                )
+
+            s_open = builder.new_state()
+            builder.add_byte(entry_s, s_open, ord("["))
+            builder.add_whitespace_loop(s_open)
+
+            s_close = builder.new_state()
+            if min_items == 0:
+                builder.add_byte(s_open, s_close, ord("]"))
+
+            if max_items == 0:
+                return [s_close]
+
+            prev_exits: List[int] = []
+            for idx in range(max_items):
+                if idx == 0:
+                    s_item_entry = s_open
+                else:
+                    s_comma = builder.new_state()
+                    builder.add_whitespace_loop(s_comma)
+                    for src in prev_exits:
+                        builder.add_byte(src, s_comma, ord(","))
+                    s_item_entry = s_comma
+
+                raw_exits = cls._compile_value(builder, s_item_entry, item_spec)
+                s_post_item = builder.new_state()
+                builder.add_whitespace_loop(s_post_item)
+                for exit_s in raw_exits:
+                    for ws in _JSON_WHITESPACE:
+                        builder.add_byte(exit_s, s_post_item, ws)
+                prev_exits = list(raw_exits) + [s_post_item]
+
+                if idx + 1 >= min_items:
+                    for src in prev_exits:
+                        builder.add_byte(src, s_close, ord("]"))
+
+            return [s_close]
         if isinstance(field_spec, (list, tuple)):
             return builder.add_literals_trie(
                 entry_s,
