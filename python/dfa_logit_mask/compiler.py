@@ -113,21 +113,17 @@ class JsonSchemaDfaCompiler:
     """
 
     @classmethod
-    def compile_simple_kv(
+    def _compile_object(
         cls,
+        builder: _DfaBuilder,
+        entry_s: int,
         schema: Dict[str, SchemaFieldSpec],
-    ) -> Tuple[DfaEngine, int]:
-        """
-        Compiles a flat JSON object schema supporting string, integer, number,
-        boolean, null, and enum string lists.
-        """
+    ) -> int:
         if not schema:
             raise ValueError("Schema must contain at least one field")
 
-        builder = _DfaBuilder()
-
         s_after_open = builder.new_state()
-        builder.add_byte(0, s_after_open, ord("{"))
+        builder.add_byte(entry_s, s_after_open, ord("{"))
         builder.add_whitespace_loop(s_after_open)
 
         curr_entries: List[int] = [s_after_open]
@@ -153,7 +149,7 @@ class JsonSchemaDfaCompiler:
 
             curr_entries = cls._compile_value(builder, s_after_colon, field_spec)
 
-            # Allow optional trailing whitespace after any scalar exit state
+            # Allow optional trailing whitespace after any value exit state
             s_post_val = builder.new_state()
             builder.add_whitespace_loop(s_post_val)
             for exit_s in list(curr_entries):
@@ -164,8 +160,20 @@ class JsonSchemaDfaCompiler:
         s_final = builder.new_state()
         for src in curr_entries:
             builder.add_byte(src, s_final, ord("}"))
-        builder.set_accepting(s_final)
+        return s_final
 
+    @classmethod
+    def compile_simple_kv(
+        cls,
+        schema: Dict[str, SchemaFieldSpec],
+    ) -> Tuple[DfaEngine, int]:
+        """
+        Compiles a flat or nested JSON object schema supporting string, integer,
+        number, boolean, null, enum lists, bounded arrays, and nested objects.
+        """
+        builder = _DfaBuilder()
+        s_final = cls._compile_object(builder, 0, schema)
+        builder.set_accepting(s_final)
         return builder.build(start_state=0), s_final
 
     @classmethod
@@ -186,8 +194,11 @@ class JsonSchemaDfaCompiler:
         json_schema: Dict[str, Any],
         *,
         strict: bool = True,
+        max_depth: int = 4,
     ) -> Tuple[DfaEngine, int]:
         """Compiles a standard JSON Schema dict (e.g. Pydantic model_json_schema)."""
+        if max_depth < 0:
+            raise ValueError(f"max_depth must be non-negative, got {max_depth}")
         if strict:
             cls._check_strict_keywords(json_schema)
         properties = json_schema.get("properties")
@@ -195,7 +206,14 @@ class JsonSchemaDfaCompiler:
             raise ValueError("JSON Schema must define a non-empty 'properties' object")
         defs = json_schema.get("$defs", {})
         kv_spec: Dict[str, SchemaFieldSpec] = {
-            name: cls._extract_field_spec(prop, defs, strict=strict)
+            name: cls._extract_field_spec(
+                prop,
+                defs,
+                strict=strict,
+                max_depth=max_depth,
+                _depth=0,
+                _ref_stack=frozenset(),
+            )
             for name, prop in properties.items()
         }
         return cls.compile_simple_kv(kv_spec)
@@ -206,6 +224,7 @@ class JsonSchemaDfaCompiler:
         model_cls: Any,
         *,
         strict: bool = True,
+        max_depth: int = 4,
     ) -> Tuple[DfaEngine, int]:
         """Compiles a Pydantic BaseModel class into a deterministic byte-level DFA."""
         if hasattr(model_cls, "model_json_schema"):
@@ -214,7 +233,7 @@ class JsonSchemaDfaCompiler:
             schema = model_cls.schema()
         else:
             raise TypeError(f"Expected a Pydantic model class, got {model_cls!r}")
-        return cls.compile_json_schema(schema, strict=strict)
+        return cls.compile_json_schema(schema, strict=strict, max_depth=max_depth)
 
     @classmethod
     def _extract_field_spec(
@@ -223,24 +242,43 @@ class JsonSchemaDfaCompiler:
         defs: Dict[str, Any],
         *,
         strict: bool = True,
+        max_depth: int = 4,
+        _depth: int = 0,
+        _ref_stack: frozenset[str] = frozenset(),
     ) -> SchemaFieldSpec:
         if strict:
             cls._check_strict_keywords(prop)
 
         if "$ref" in prop:
             ref = prop["$ref"]
+            if ref in _ref_stack:
+                raise ValueError(f"Recursive JSON Schema $ref cycle detected: {ref!r}")
             prefix = "#/$defs/"
             if not ref.startswith(prefix):
                 raise ValueError(f"Unsupported JSON Schema $ref: {ref!r}")
             target = defs.get(ref[len(prefix) :])
             if not isinstance(target, dict):
                 raise ValueError(f"Unresolved JSON Schema $ref: {ref!r}")
-            return cls._extract_field_spec(target, defs, strict=strict)
+            return cls._extract_field_spec(
+                target,
+                defs,
+                strict=strict,
+                max_depth=max_depth,
+                _depth=_depth,
+                _ref_stack=_ref_stack | {ref},
+            )
 
         if "anyOf" in prop:
             return {
                 "anyOf": [
-                    cls._extract_field_spec(sub, defs, strict=strict)
+                    cls._extract_field_spec(
+                        sub,
+                        defs,
+                        strict=strict,
+                        max_depth=max_depth,
+                        _depth=_depth,
+                        _ref_stack=_ref_stack,
+                    )
                     for sub in prop["anyOf"]
                 ]
             }
@@ -251,6 +289,27 @@ class JsonSchemaDfaCompiler:
         prop_type = prop.get("type")
         if prop_type in ("string", "integer", "number", "boolean", "null"):
             return prop_type
+        if prop_type == "object":
+            if _depth >= max_depth:
+                raise ValueError(f"Nested object depth exceeds max_depth={max_depth}")
+            properties = prop.get("properties")
+            if not isinstance(properties, dict) or not properties:
+                raise ValueError(
+                    f"Nested object property must define non-empty 'properties': {prop!r}"
+                )
+            return {
+                "object": {
+                    name: cls._extract_field_spec(
+                        sub_prop,
+                        defs,
+                        strict=strict,
+                        max_depth=max_depth,
+                        _depth=_depth + 1,
+                        _ref_stack=_ref_stack,
+                    )
+                    for name, sub_prop in properties.items()
+                }
+            }
         if prop_type == "array":
             items = prop.get("items")
             if not isinstance(items, dict):
@@ -268,7 +327,14 @@ class JsonSchemaDfaCompiler:
                     f"maxItems ({max_items}) exceeds DFA cap ({_MAX_BOUNDED_ARRAY_ITEMS})"
                 )
             return {
-                "array": cls._extract_field_spec(items, defs, strict=strict),
+                "array": cls._extract_field_spec(
+                    items,
+                    defs,
+                    strict=strict,
+                    max_depth=max_depth,
+                    _depth=_depth,
+                    _ref_stack=_ref_stack,
+                ),
                 "minItems": min_items,
                 "maxItems": max_items,
             }
@@ -281,6 +347,8 @@ class JsonSchemaDfaCompiler:
         entry_s: int,
         field_spec: SchemaFieldSpec,
     ) -> List[int]:
+        if isinstance(field_spec, dict) and "object" in field_spec:
+            return [cls._compile_object(builder, entry_s, field_spec["object"])]
         if isinstance(field_spec, dict) and "anyOf" in field_spec:
             exits: List[int] = []
             for branch in field_spec["anyOf"]:
