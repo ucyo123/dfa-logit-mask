@@ -108,6 +108,10 @@ except ImportError:
 
 from dfa_logit_mask.compiler import JsonSchemaDfaCompiler
 from dfa_logit_mask.hf_processor import DfaLogitsProcessor
+from dfa_logit_mask.token_healing import (
+    compute_healed_prefix_tokens,
+    find_boundary_continuations,
+)
 
 __all__ = [
     "DfaEngine",
@@ -115,5 +119,7 @@ __all__ = [
     "LogitMasker",
     "JsonSchemaDfaCompiler",
     "DfaLogitsProcessor",
+    "compute_healed_prefix_tokens",
+    "find_boundary_continuations",
     "HAS_RUST_CORE",
 ]
