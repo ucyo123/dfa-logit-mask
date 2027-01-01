@@ -45,6 +45,11 @@ impl PyDfaEngine {
         self.inner.is_accepting(state)
     }
 
+    #[getter]
+    pub fn num_states(&self) -> usize {
+        self.inner.num_states()
+    }
+
     pub fn walk_bytes(&self, state: u32, bytes: &[u8]) -> Option<u32> {
         self.inner.walk_bytes(state, bytes)
     }

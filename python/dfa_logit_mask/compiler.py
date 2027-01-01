@@ -6,7 +6,7 @@ Compiles typed JSON specifications into byte-level transition tables.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Iterable, List, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 from dfa_logit_mask import DfaEngine
 
 SchemaFieldSpec = Union[str, Sequence[str], Dict[str, Any]]
@@ -94,7 +94,19 @@ class _DfaBuilder:
     def set_accepting(self, state: int) -> None:
         self._accepting.append(state)
 
-    def build(self, start_state: int = 0) -> DfaEngine:
+    def build(
+        self,
+        start_state: int = 0,
+        *,
+        max_states: Optional[int] = None,
+    ) -> DfaEngine:
+        if max_states is not None:
+            if max_states < 1:
+                raise ValueError(f"max_states must be >= 1, got {max_states}")
+            if self._num_states > max_states:
+                raise ValueError(
+                    f"Compiled DFA requires {self._num_states} states, exceeding max_states={max_states}"
+                )
         dfa = DfaEngine(self._num_states, start_state=start_state)
         for from_s, start_b, end_b, to_s in self._edges:
             if start_b == end_b:
@@ -166,6 +178,8 @@ class JsonSchemaDfaCompiler:
     def compile_simple_kv(
         cls,
         schema: Dict[str, SchemaFieldSpec],
+        *,
+        max_states: Optional[int] = None,
     ) -> Tuple[DfaEngine, int]:
         """
         Compiles a flat or nested JSON object schema supporting string, integer,
@@ -174,7 +188,7 @@ class JsonSchemaDfaCompiler:
         builder = _DfaBuilder()
         s_final = cls._compile_object(builder, 0, schema)
         builder.set_accepting(s_final)
-        return builder.build(start_state=0), s_final
+        return builder.build(start_state=0, max_states=max_states), s_final
 
     @classmethod
     def _check_strict_keywords(cls, node: Dict[str, Any]) -> None:
@@ -195,6 +209,7 @@ class JsonSchemaDfaCompiler:
         *,
         strict: bool = True,
         max_depth: int = 4,
+        max_states: Optional[int] = None,
     ) -> Tuple[DfaEngine, int]:
         """Compiles a standard JSON Schema dict (e.g. Pydantic model_json_schema)."""
         if max_depth < 0:
@@ -216,7 +231,7 @@ class JsonSchemaDfaCompiler:
             )
             for name, prop in properties.items()
         }
-        return cls.compile_simple_kv(kv_spec)
+        return cls.compile_simple_kv(kv_spec, max_states=max_states)
 
     @classmethod
     def compile_pydantic(
@@ -225,6 +240,7 @@ class JsonSchemaDfaCompiler:
         *,
         strict: bool = True,
         max_depth: int = 4,
+        max_states: Optional[int] = None,
     ) -> Tuple[DfaEngine, int]:
         """Compiles a Pydantic BaseModel class into a deterministic byte-level DFA."""
         if hasattr(model_cls, "model_json_schema"):
@@ -233,7 +249,12 @@ class JsonSchemaDfaCompiler:
             schema = model_cls.schema()
         else:
             raise TypeError(f"Expected a Pydantic model class, got {model_cls!r}")
-        return cls.compile_json_schema(schema, strict=strict, max_depth=max_depth)
+        return cls.compile_json_schema(
+            schema,
+            strict=strict,
+            max_depth=max_depth,
+            max_states=max_states,
+        )
 
     @classmethod
     def _extract_field_spec(

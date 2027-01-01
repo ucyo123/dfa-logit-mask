@@ -63,6 +63,11 @@ impl DfaEngine {
         self.start_state
     }
 
+    #[inline]
+    pub fn num_states(&self) -> usize {
+        self.num_states
+    }
+
     /// Tests if a multi-byte sequence (a full token) can be accepted starting from `state`.
     /// Returns Some(final_state) if valid, or None if it hits a dead state.
     pub fn walk_bytes(&self, state: u32, bytes: &[u8]) -> Option<u32> {
